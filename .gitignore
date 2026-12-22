@@ -1,0 +1,13 @@
+node_modules
+node_modules
+
+.env
+.venv/
+__pycache__/
+db.sqlite3
+
+# added for publishing
+dist/
+.agent/
+.gsd/
+.gemini/
