@@ -14,11 +14,44 @@ from organization.models import *
 from .serializers import *  
 import json
 from users.models import *
+import hmac
+import os
+from django.core import signing
+from rest_framework.throttling import AnonRateThrottle
 from django.shortcuts import get_object_or_404
+
+RESET_SALT = "users.password-reset"
+RESET_TOKEN_MAX_AGE = 600  # seconds
+
+
+class AuthThrottle(AnonRateThrottle):
+    """Per-IP limit on the unauthenticated code endpoints."""
+    scope = "auth"
+
+    def get_rate(self):
+        return os.getenv("AUTH_RATE_LIMIT", "30/min")
+
+
+def check_code(verification_id, submitted_code, kind):
+    """Look the pending code up by id (not by code), so that every wrong guess counts against it."""
+    try:
+        verification = VerificationCode.objects.filter(id=int(verification_id), verification_type=kind, is_used=False).first()
+    except (TypeError, ValueError):
+        verification = None
+    if not verification:
+        return None, "Invalid or expired code"
+    if not verification.is_valid():
+        return None, "Code expired" if verification.is_expired() else "Maximum attempts exceeded"
+    verification.attempts += 1
+    verification.save(update_fields=["attempts"])
+    if not hmac.compare_digest(str(verification.code).encode(), str(submitted_code).encode()):
+        return None, "Invalid code"
+    return verification, None
 @method_decorator(csrf_exempt, name='dispatch')
 class RegisterAPIView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = [] 
+    throttle_classes = [AuthThrottle]
     
     def post(self, request):
         serializer = UserRegistrationSerializer(data=request.data)
@@ -87,43 +120,18 @@ class RegisterAPIView(APIView):
 class VerifyEmailAPIView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = [] 
+    throttle_classes = [AuthThrottle]
     
     def post(self, request):
         serializer = VerificationCodeSerializer(data=request.data)
         if serializer.is_valid():
             submitted_code = serializer.validated_data['verification_code']
-            verification_id = request.data.get('verification_id')
-            print(verification_id)
-            print(submitted_code)
+
             try:
-                query_params = {
-                    'code': submitted_code,
-                    'verification_type': 'registration',
-                    'is_used': False
-                }
-                
-                if verification_id:
-                    query_params['id'] = verification_id
-                    verification = VerificationCode.objects.filter(**query_params).first()
-                else:
-                    verification = VerificationCode.objects.filter(**query_params).order_by('-created_at').first()
-                
-                if not verification:
-                    return Response({
-                        'success': False,
-                        'error': 'Invalid or expired verification code'
-                    }, status=status.HTTP_400_BAD_REQUEST)
-                
-                verification.attempts += 1
-                verification.save()
-                
-                if not verification.is_valid():
-                    error_msg = 'Verification code expired' if verification.is_expired() else 'Maximum attempts exceeded'
-                    return Response({
-                        'success': False,
-                        'error': error_msg
-                    }, status=status.HTTP_400_BAD_REQUEST)
-                
+                verification, error = check_code(request.data.get('verification_id'), submitted_code, 'registration')
+                if error:
+                    return Response({'success': False, 'error': error}, status=status.HTTP_400_BAD_REQUEST)
+
                 verification.is_used = True
                 verification.save()
                 
@@ -170,6 +178,7 @@ class VerifyEmailAPIView(APIView):
 class ResendCodeAPIView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = [] 
+    throttle_classes = [AuthThrottle]
     
     def post(self, request):
         email = request.data.get('email')
@@ -278,6 +287,7 @@ class LogoutAPIView(APIView):
 class ForgotPasswordAPIView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = [] 
+    throttle_classes = [AuthThrottle]
     def post(self, request):
         serializer = ForgotPasswordSerializer(data=request.data)
         if serializer.is_valid():
@@ -333,50 +343,25 @@ class ForgotPasswordAPIView(APIView):
 class VerifyResetCodeAPIView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = [] 
+    throttle_classes = [AuthThrottle]
     
     def post(self, request):
         serializer = VerificationCodeSerializer(data=request.data)
         if serializer.is_valid():
             submitted_code = serializer.validated_data['verification_code']
-            verification_id = request.data.get('verification_id')
-            
+
             try:
-                # Find the verification record
-                query_params = {
-                    'code': submitted_code,
-                    'verification_type': 'password_reset',
-                    'is_used': False
-                }
-                
-                if verification_id:
-                    verification = VerificationCode.objects.get(id=verification_id, **query_params)
-                else:
-                    verification = VerificationCode.objects.filter(**query_params).order_by('-created_at').first()
-                    if not verification:
-                        return Response({
-                            'success': False,
-                            'error': 'Invalid or expired reset code'
-                        }, status=status.HTTP_400_BAD_REQUEST)
-                
-                # Increment attempts
-                verification.attempts += 1
-                verification.save()
-                
-                # Check if verification is valid
-                if not verification.is_valid():
-                    error_msg = 'Reset code expired' if verification.is_expired() else 'Maximum attempts exceeded'
-                    return Response({
-                        'success': False,
-                        'error': error_msg
-                    }, status=status.HTTP_400_BAD_REQUEST)
-                
-                # Don't mark as used yet - will be marked when password is actually reset
+                verification, error = check_code(request.data.get('verification_id'), submitted_code, 'password_reset')
+                if error:
+                    return Response({'success': False, 'error': error}, status=status.HTTP_400_BAD_REQUEST)
+
                 return Response({
                     'success': True,
                     'message': 'Code verified successfully',
-                    'reset_token': verification.id  # Return verification ID as reset token
+                    # Signed with SECRET_KEY and only issued after the right code: it cannot be guessed.
+                    'reset_token': signing.dumps({'v': verification.id}, salt=RESET_SALT)
                 }, status=status.HTTP_200_OK)
-                
+
             except VerificationCode.DoesNotExist:
                 return Response({
                     'success': False,
@@ -392,6 +377,7 @@ class VerifyResetCodeAPIView(APIView):
 class ResendResetCodeAPIView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = [] 
+    throttle_classes = [AuthThrottle]
     
     def post(self, request):
         username = request.data.get('username')
@@ -448,6 +434,7 @@ class ResendResetCodeAPIView(APIView):
 class ResetPasswordAPIView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = [] 
+    throttle_classes = [AuthThrottle]
     
     def post(self, request):
         reset_token = request.data.get('reset_token')
@@ -475,18 +462,17 @@ class ResetPasswordAPIView(APIView):
                 }, status=status.HTTP_400_BAD_REQUEST)
             
             try:
+                try:
+                    verified_id = signing.loads(reset_token, salt=RESET_SALT, max_age=RESET_TOKEN_MAX_AGE)['v']
+                except (signing.BadSignature, KeyError, TypeError):
+                    return Response({'success': False, 'error': 'Invalid or expired reset token'},
+                                    status=status.HTTP_400_BAD_REQUEST)
                 verification = VerificationCode.objects.get(
-                    id=reset_token,
+                    id=verified_id,
                     verification_type='password_reset',
                     is_used=False
                 )
                 
-                if not verification.is_valid():
-                    error_msg = 'Reset token expired' if verification.is_expired() else 'Reset token invalid'
-                    return Response({
-                        'success': False,
-                        'error': error_msg
-                    }, status=status.HTTP_400_BAD_REQUEST)
                 
                 # Get user and reset password
                 username = verification.user_data['username']

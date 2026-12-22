@@ -17,6 +17,7 @@ const Login = () => {
   const [forgotMode, setForgotMode] = useState(false);
   const [step, setStep] = useState(1);
   const [resetToken, setResetToken] = useState('');
+  const [verificationId, setVerificationId] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isVisible, setIsVisible] = useState(false);
   const navigate = useNavigate(); // ✅ INITIALIZE
@@ -69,6 +70,8 @@ const Login = () => {
       });
       
       if (res.ok) {
+        const data = await res.json();
+        setVerificationId(data.verification_id);
         setStep(2);
         showMessage('Verification code sent to your email.', 'success');
       } else {
@@ -90,16 +93,16 @@ const Login = () => {
       const res = await fetch(`${baseUrl}/users/verify-reset-code/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ verification_code: code }),
+        body: JSON.stringify({ verification_code: code, verification_id: verificationId }),
       });
       
       const data = await res.json();
       if (res.ok) {
-        setResetToken(data.reset_token || 'dummy-token');
+        setResetToken(data.reset_token);
         setStep(3);
         showMessage('Code verified successfully!', 'success');
       } else {
-        showMessage(data.detail || 'Code verification failed', 'error');
+        showMessage(data.error || 'Code verification failed', 'error');
       }
     } catch (error) {
       showMessage('Server error', 'error');

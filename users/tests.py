@@ -1,4 +1,6 @@
 """End-to-end API smoke tests (test database; no network, no LLM calls)."""
+from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -59,3 +61,57 @@ class ApiFlow(TestCase):
         assert APIClient().post("/api/interview/create-interview/", payload, format="json").status_code == 401
         assert other.delete(f"/api/interview/delete-interview/{iid}/").status_code in (403, 404)
         assert org_client.delete(f"/api/interview/delete-interview/{iid}/").status_code in (200, 204)
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class PasswordReset(TestCase):
+    NEW = "a-new-password-9"
+
+    def setUp(self):
+        cache.clear()  # request limits are kept in the cache
+        self.user = User.objects.create_user("bo", "bo@example.com", PW)
+        self.c = APIClient()
+        r = self.c.post("/api/users/forgot-password/", {"username": "bo"}, format="json")
+        assert r.status_code == 200, r.content
+        self.pk = r.json()["verification_id"]
+        self.code = VerificationCode.objects.get(id=self.pk).code
+        self.wrong = "000000" if self.code != "000000" else "111111"
+
+    def verify(self, code, pk=None):
+        return self.c.post("/api/users/verify-reset-code/", {"verification_code": code, "verification_id": pk or self.pk}, format="json")
+
+    def reset(self, token):
+        return self.c.post("/api/users/reset-password/", {"reset_token": token, "password1": self.NEW, "password2": self.NEW}, format="json")
+
+    def password_changed(self):
+        self.user.refresh_from_db()
+        return self.user.check_password(self.NEW)
+
+    def test_row_id_is_not_a_reset_token(self):
+        self.assertEqual(self.reset(self.pk).status_code, 400)
+        self.assertEqual(self.reset(str(self.pk)).status_code, 400)
+        self.assertFalse(self.password_changed())
+
+    def test_right_code_gives_a_token_that_works_once(self):
+        token = self.verify(self.code).json()["reset_token"]
+        self.assertEqual(self.reset(token).status_code, 200)
+        self.assertTrue(self.password_changed())
+        self.assertNotEqual(self.reset(token).status_code, 200)
+
+    def test_wrong_guesses_lock_the_code(self):
+        for _ in range(3):
+            self.assertEqual(self.verify(self.wrong).status_code, 400)
+        self.assertEqual(self.verify(self.code).status_code, 400)
+
+    def test_code_is_useless_without_its_id(self):
+        r = self.c.post("/api/users/verify-reset-code/", {"verification_code": self.code}, format="json")
+        self.assertEqual(r.status_code, 400)
+
+    def test_tampered_token_is_refused(self):
+        token = self.verify(self.code).json()["reset_token"]
+        self.assertEqual(self.reset(token[:-2] + ("aa" if not token.endswith("aa") else "bb")).status_code, 400)
+        self.assertFalse(self.password_changed())
+
+    def test_requests_are_rate_limited(self):
+        codes = [self.c.post("/api/users/forgot-password/", {"username": "nobody"}, format="json").status_code for _ in range(40)]
+        self.assertIn(429, codes)

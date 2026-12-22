@@ -282,34 +282,19 @@ class ApplyInterviewAPIView(APIView):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     def _extract_text_from_url(self, url):
-        """Download PDF from URL and extract text."""
+        """Download PDF from URL and extract text. Returns '' when it cannot be read."""
         try:
             response = requests.get(url, timeout=30)
-            if response.status_code == 200:
-                try:
-                    import fitz  # PyMuPDF
-                    doc = fitz.open(stream=response.content, filetype="pdf")
-                    text = ""
-                    for page in doc:
-                        text += page.get_text()
-                    doc.close()
-                    return text
-                except ImportError:
-                    logger.warning("PyMuPDF not installed, trying pdfplumber")
-                    try:
-                        import pdfplumber
-                        import io
-                        with pdfplumber.open(io.BytesIO(response.content)) as pdf:
-                            text = ""
-                            for page in pdf.pages:
-                                text += page.extract_text() or ""
-                            return text
-                    except ImportError:
-                        logger.error("No PDF extraction library available")
-                        return None
+            if response.status_code != 200:
+                logger.warning("Resume download failed with status %s", response.status_code)
+                return ''
+            import io
+            from PyPDF2 import PdfReader
+            return "".join(page.extract_text() or '' for page in PdfReader(io.BytesIO(response.content)).pages)
         except Exception as e:
-            logger.error(f"Failed to download/extract resume: {e}")
-        return None
+            logger.error(f"Resume text extraction failed: {e}")
+            return ''
+
 
 
 class GetApplicationsAPIView(APIView):
