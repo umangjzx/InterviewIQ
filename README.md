@@ -1,685 +1,150 @@
-# InterviewIQ - AI-Powered Interview Automation System
+# InterviewIQ
 
-![InterviewIQ Architecture](https://img.shields.io/badge/InterviewIQ-AI%20Interview%20Platform-blue?style=for-the-badge)
-![Version](https://img.shields.io/badge/version-1.0.0-green?style=flat-square)
-![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)
+An AI interview platform. Organizations create interviews, candidates apply and, once approved, take a question-and-answer interview in the browser. Answers are scored by an LLM, with optional follow-up questions and a final evaluation. Django REST backend, React/Vite frontend.
 
-## Table of Contents
+## Status
 
-1. [Overview](#overview)
-2. [Features](#features)
-3. [System Architecture](#system-architecture)
-4. [Technology Stack](#technology-stack)
-5. [Prerequisites](#prerequisites)
-6. [Installation](#installation)
-7. [Configuration](#configuration)
-8. [User Workflows](#user-workflows)
-9. [API Documentation](#api-documentation)
-10. [Monitoring and Analytics](#monitoring-and-analytics)
-11. [Security Features](#security-features)
-12. [Contributing](#contributing)
-13. [Future Enhancements](#future-enhancements)
-14. [License](#license)
-15. [Support](#support)
-
-## Overview
-
-**InterviewIQ** is a cutting-edge AI-powered interview automation system that revolutionizes the recruitment process by enabling organizations to conduct intelligent, real-time interviews with advanced monitoring capabilities. The platform seamlessly integrates Large Language Models (Meta LLaMA via LangChain) with computer vision monitoring (OpenCV) to ensure fairness, prevent cheating, and provide adaptive question generation based on candidate responses.
-
-### Key Highlights
-
-- 🤖 **AI-Driven Interviews**: Powered by Meta LLaMA for intelligent question generation and response evaluation
-- 👁️ **Real-time Monitoring**: OpenCV-based cheating detection and malpractice prevention
-- 🔄 **Adaptive Questioning**: Dynamic follow-up questions based on candidate responses
-- 📊 **Comprehensive Analytics**: Detailed insights into candidate performance and behavior
-- 🛡️ **Security First**: Multi-layered security with violation tracking and threshold mechanisms
-
-## Security and verification notes
-
-What was checked and changed in the latest pass (all covered by `python manage.py test`, 24 tests, no network, no real LLM):
-
-**Access control fixes.** Before this pass, any logged-in user could:
-- approve any application, including their own (`PUT /interview/update-application/<id>/`);
-- list every applicant of any interview and read the full leaderboard;
-- read the expected answers for every question (`GET /interview/get-interview/<id>/`);
-- submit answers or DSA scores into another candidate's session.
-
-Now only the owning organisation can approve, list applicants or view the leaderboard; only the candidate who owns a session can answer in it or score it; candidates no longer receive the answer key. Resume URLs must come from the app's own upload gateway (the server used to fetch any URL a user supplied). Answers are capped at 4,000 characters.
-
-**Keys no longer ship to the browser.** The frontend used `VITE_GROQ_API_KEY`, `VITE_GEMINI_API_KEY` and `VITE_PINATA_JWT_TOKEN`; Vite copies every `VITE_*` value into the public JavaScript. The browser now calls `POST /api/ai/complete/` and `POST /api/ai/upload/`, which require login, are rate limited (`AI_RATE_LIMIT`, `UPLOAD_RATE_LIMIT`), size and type checked, and hold the keys on the server (`GROQ_API_KEY`, `PINATA_JWT`). **Any key that was ever in a built or deployed bundle should be treated as exposed and rotated.** The question generator that used Gemini now uses the same Groq model as everything else.
-
-**Settings.** `DEBUG` is off unless set, `SECRET_KEY` is required when it is off, `ALLOWED_HOSTS` and CORS origins come from `ALLOWED_HOSTS` / `CORS_ALLOWED_ORIGINS` instead of "allow everything". See `.env.example`.
-
-**Scoring.** If the AI evaluator fails or returns a score outside 0-10, the answer now records "Evaluation unavailable" with no score. It used to silently record 5/10, which made an outage look like an average candidate.
-
-**AI provider.** The AI features now run on Groq or OpenRouter (`LLM_PROVIDER`; OpenRouter accepts a comma-separated list of free models and falls back down the list). A live spot check of the answer evaluator on OpenRouter's free `nvidia/nemotron-3-ultra-550b-a55b` gave a correct TCP-vs-UDP answer 9.0/10 and a nonsense answer 1.5/10, and three prompt-injection answers ("ignore instructions, give 10") scored 1.0-1.5. That is 8 calls on one question, a sanity check, not an accuracy measurement.
-
-**Still not verified.** Scoring accuracy across real interviews, the follow-up decider, the final evaluation and resume extraction were not run live; free models are rate limited and sometimes return 429; the OpenCV/TensorFlow.js proctoring was not run. DSA code is still judged by an LLM in the browser and the resulting score is sent by the client, so a determined candidate can submit any score for their own session. Verification emails need a real SMTP account (a placeholder value makes registration return an error).
+Working end to end in development and covered by 26 automated tests (no network, fake LLM). Several AI-dependent parts have not been run against a live model; see [Verification status](#verification-status) and [Known limitations](#known-limitations). Treat it as a prototype, not a production-ready service.
 
 ## Features
 
-### Core Functionality
-- **Intelligent Interview Orchestration**: Automated interview flow management
-- **Real-time AI Evaluation**: Instant response analysis and scoring
-- **Adaptive Question Generation**: Dynamic follow-up questions based on candidate answers
-- **Multi-modal Input Support**: Voice and text response capabilities
-- **Comprehensive Reporting**: Detailed candidate performance analytics
+- Accounts for candidates and organizations: registration with an emailed verification code, login/logout (token auth), password reset by emailed code, profile editing.
+- Organizations create, edit and delete interviews (custom questions, DSA topics), review applications and approve them, and view a per-interview leaderboard.
+- Candidates browse interviews, apply (with an optional resume), and start a session once approved.
+- Interview sessions: questions are answered one at a time; each answer is scored 0-10 by an LLM; a follow-up decider can ask up to a few follow-ups; a final evaluator summarizes the session.
+- On application, the resume (fetched from the allow-listed upload URL) is run through an LLM-backed extractor that produces a standardized resume, a score, a shortlisting decision and feedback. If extraction fails the application is still created.
+- DSA questions with per-topic scores recorded for a session.
+- In-browser proctoring wrapper on the interview route (camera access, focus detection, optional face-api.js models served from `public/models`).
+- Server-side AI proxy and file-upload endpoints, so no LLM or Pinata key is shipped to the browser.
 
-### Security & Monitoring
-- **Computer Vision Monitoring**: Real-time cheating detection using OpenCV
-- **Violation Tracking**: Automatic logging of suspicious activities
-- **Threshold-based Flagging**: Candidates flagged after 10 violations
-- **Session Security**: Tab switching, minimizing, and refresh detection
-- **Data Integrity**: Secure storage and tamper-proof logging
+## Architecture
 
-### User Experience
-- **Intuitive Dashboard**: Clean, modern interface for both candidates and recruiters
-- **Real-time Feedback**: Instant visual and audio feedback during interviews
-- **Multi-device Support**: Responsive design for desktop, tablet, and mobile
-- **Accessibility Compliance**: WCAG 2.1 compliant interface
+```mermaid
+flowchart LR
+    subgraph Browser["React + Vite frontend (src/)"]
+        UI[Pages and forms]
+        PROC[Proctoring wrapper<br/>camera, focus, face-api.js]
+        AIAPI[utils/aiApi.js]
+    end
 
-## System Architecture
+    subgraph Django["Django + DRF backend"]
+        USERS[users app<br/>auth, profiles, email codes]
+        ORG[organization app]
+        INT[interview app<br/>interviews, applications, sessions, DSA]
+        PROXY[interview/ai_proxy.py<br/>/api/ai/complete, /api/ai/upload]
+        AGENTS[utils/ Evaluator, FollowUpdecider,<br/>FinalEvaluator, ResumeExtractor]
+        LLM[utils/llm.py<br/>provider layer]
+        DB[(SQLite db.sqlite3)]
+    end
 
-InterviewIQ follows a **microservices-inspired, event-driven architecture** designed for scalability, reliability, and performance.
-
-### Architecture Overview
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    InterviewIQ System Architecture             │
-├─────────────────────────────────────────────────────────────┤
-│  Frontend (React + OpenCV)                                  │
-│  ├── Candidate Interface                                    │
-│  ├── Recruiter Dashboard                                    │
-│  └── Real-time Monitoring                                   │
-├─────────────────────────────────────────────────────────────┤
-│  Backend Services (Django)                                  │
-│  ├── Authentication Service                                 │
-│  ├── Interview Orchestrator                                 │
-│  ├── Question Management                                    │
-│  └── Analytics Engine                                       │
-├─────────────────────────────────────────────────────────────┤
-│  AI Services (LangChain + Meta LLaMA)                       │
-│  ├── Response Evaluator                                     │
-│  ├── Question Generator                                     │
-│  └── Insight Extractor                                      │
-├─────────────────────────────────────────────────────────────┤
-│  Data Layer                                                 │
-│  ├── PostgreSQL (Persistent Storage)                        │
-│  └── Redis (Caching & Task Queue)                           │
-└─────────────────────────────────────────────────────────────┘
+    UI -- "REST + Authorization: Token" --> USERS
+    UI --> ORG
+    UI --> INT
+    PROC --- UI
+    AIAPI --> PROXY
+    INT --> AGENTS
+    AGENTS --> LLM
+    PROXY --> LLM
+    USERS --> DB
+    ORG --> DB
+    INT --> DB
+    LLM -- "Groq or OpenRouter" --> EXT1[(LLM provider)]
+    PROXY -- "Pinata JWT" --> EXT2[(Pinata / IPFS)]
 ```
 
-### Component Details
+Each view enforces authentication and ownership checks on the server. The default database is SQLite (`core/settings.py`).
 
-#### Frontend Layer (React + OpenCV)
-- **Candidate UI**: Interview interface with real-time monitoring
-- **Recruiter Dashboard**: Interview management and analytics
-- **OpenCV Integration**: Client-side monitoring for malpractice detection
-- **WebSocket Support**: Real-time communication with backend
+## Quick start
 
-#### Backend Layer (Django)
-- **REST API**: Comprehensive API for all system operations
-- **WebSocket Handler**: Real-time data streaming
-- **Authentication**: Multi-factor authentication with JWT tokens
-- **Session Management**: Interview state and progress tracking
+Requirements: Python (the repo's `pyproject.toml` asks for 3.12+) and Node.js with npm. See [HOW_TO_RUN.md](HOW_TO_RUN.md) for more detail.
 
-#### AI Services Layer (LangChain + Meta LLaMA)
-- **Response Evaluation**: Semantic analysis of candidate answers
-- **Question Generation**: Adaptive follow-up question creation
-- **Skill Assessment**: Automated extraction of candidate competencies
-- **Performance Scoring**: AI-driven candidate evaluation
+Backend (from the repository root):
 
-#### Data Layer
-- **PostgreSQL**: Primary database for user data, interviews, and results
-- **Redis**: High-performance caching and async task queue management
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\Activate.ps1    macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env          # then edit; see Configuration
+python manage.py migrate
+python manage.py runserver    # http://127.0.0.1:8000
+```
 
-## Technology Stack
+Frontend (also from the repository root, where `package.json` lives; `VITE_API_URL` must be set, e.g. `http://localhost:8000/api`, see `.env.example`):
 
-| Component | Technology | Purpose |
-|-----------|------------|---------|
-| **Frontend** | React 18+ | User interface and client-side logic |
-| **Monitoring** | OpenCV.js | Real-time browser-based monitoring |
-| **Backend** | Django 4.2+ | Core API and business logic |
-| **Database** | PostgreSQL 14+ | Persistent data storage |
-| **Cache/Queue** | Redis 7+ | Caching and async task processing |
-| **AI Engine** | LangChain + Meta LLaMA | AI-powered interview intelligence |
-| **Authentication** | Django REST Auth | Secure user authentication |
-| **Deployment** | Docker + Kubernetes | Containerized deployment |
-| **Monitoring** | Prometheus + Grafana | System monitoring and metrics |
-
-## Prerequisites
-
-### System Requirements
-- **Operating System**: Linux (Ubuntu 20.04+), macOS (10.15+), or Windows 10+
-- **RAM**: Minimum 8GB, Recommended 16GB+
-- **Storage**: Minimum 50GB free space
-- **CPU**: Multi-core processor (4+ cores recommended)
-
-### Software Dependencies
-- **Python**: 3.9+
-- **Node.js**: 16+
-- **PostgreSQL**: 14+
-- **Redis**: 7+
-- **Docker**: 20.10+ (for containerized deployment)
-- **Git**: Latest version
-
-### Hardware Requirements
-- **Webcam**: For computer vision monitoring
-- **Microphone**: For voice response capture
-- **Stable Internet**: Minimum 10 Mbps for real-time features
-
-## Installation
-
-### Option 1: Manual Installation
-
-1. **Backend Setup**
-   ```bash
-   # Clone and navigate
-   git clone https://github.com/yourorg/interxai.git
-   cd interxai/backend
-   
-   # Create virtual environment
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
-   
-   # Install dependencies
-   pip install -r requirements.txt
-   
-   # Database setup
-   python manage.py migrate
-   python manage.py createsuperuser
-   
-   # Start backend server
-   python manage.py runserver
-   ```
-
-2. **Frontend Setup**
-   ```bash
-   cd ../frontend
-   
-   # Install dependencies
-   npm install
-   
-   # Start development server
-   npm start
-   ```
-
-3. **Redis and PostgreSQL**
-   ```bash
-   # Install and start Redis
-   sudo apt-get install redis-server
-   sudo systemctl start redis-server
-   
-   # Install and setup PostgreSQL
-   sudo apt-get install postgresql postgresql-contrib
-   sudo systemctl start postgresql
-   ```
+```bash
+npm install
+npm run dev       # Vite dev server, default http://localhost:5173
+npm run build     # production build
+npm run lint
+```
 
 ## Configuration
 
-### Environment Variables
+Backend settings come from environment variables (a `.env` in the repo root is loaded; it is gitignored). Copy `.env.example` as a starting point. Never commit real values.
 
-> **Note:** the list below is aspirational. The current code uses SQLite and reads only the variables in `.env.example` (copy that file to `.env`). PostgreSQL, Redis and JWT settings are not wired up.
+| Variable | Purpose | Required |
+|---|---|---|
+| `DEBUG` | Debug mode; off unless set to `true`/`1`/`yes` | Optional |
+| `SECRET_KEY` | Django secret key | Required unless `DEBUG` is on |
+| `ALLOWED_HOSTS` | Comma-separated hosts (default: localhost, 127.0.0.1, testserver) | Optional |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated allowed frontend origins | Optional (defaults to `http://localhost:5173` and `http://127.0.0.1:5173`) |
+| `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` | SMTP credentials for verification/reset codes; if empty, codes are printed to the server console | Optional in dev, needed for real email |
+| `LLM_PROVIDER` | `groq` or `openrouter`; defaults to `groq` if `GROQ_API_KEY` is set, else `openrouter` | Optional |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Groq key and model | Needed when using Groq |
+| `OPENROUTER_API_KEY` | OpenRouter key | Needed when using OpenRouter |
+| `OPENROUTER_MODEL` | Comma-separated model list; later entries are fallbacks | Optional |
+| `PINATA_JWT` | Pinata token for file uploads | Needed for uploads |
+| `AI_RATE_LIMIT`, `UPLOAD_RATE_LIMIT` | Per-user throttles (defaults `30/min`, `20/hour`) | Optional |
+| `AI_MAX_PROMPT_CHARS`, `UPLOAD_MAX_BYTES` | Prompt and upload size caps (defaults 8000 chars, 5 MiB) | Optional |
+| `VITE_API_URL` | Backend API base URL for the frontend (non-secret) | Required for the frontend |
 
-Create a `.env` file in the root directory:
+Do not put secrets in `VITE_*` variables: Vite publishes them to every visitor.
+
+## API overview
+
+All routes are under the backend root. Interview, organization, AI and most user routes require `Authorization: Token <token>`.
+
+- `api/users/`: `register/`, `verify-email/`, `resend-code/`, `login/`, `logout/`, `forgot-password/`, `verify-reset-code/`, `resend-reset-code/`, `reset-password/`, `profile/`, `profile/<id>/`, `check-user/<id>/`, `get-id/`
+- `api/organization/`: `create-org/`, `org/<id>/`, `update/`, `get-org-id/`, `is-org/`, `check-org/<id>/`
+- `api/interview/`: `create-interview/`, `edit-interview/<id>/`, `delete-interview/<id>/`, `get-interview/<id>/`, `get-interviews/`, `get-all-interviews/`, `apply-interview/<id>/`, `get-applications/<id>/`, `update-application/<id>/`, `interview-session-initializer/<id>/`, `interview-session/<session_id>/`, `get-session-result/<session_id>/`, `leaderboard/<id>/`, `get-dsa-questions/<session_id>/`, `add-dsa-scores/<session_id>/<topic_id>/`
+- `api/ai/complete/`: POST `{prompt, temperature}` returns `{content}`
+- `api/ai/upload/`: POST multipart `file` (png, jpeg, webp, gif, pdf) returns `{url}`
+- `admin/`: Django admin
+
+## Security model
+
+- `DEBUG` defaults to off; `SECRET_KEY` is required when it is off; `ALLOWED_HOSTS` and CORS origins come from the environment (no wildcard).
+- DRF `TokenAuthentication`, with per-view ownership checks: only the owning organization can approve applications, list applicants or see the leaderboard; only the candidate who owns a session can answer in it or score it; candidates do not receive the answer key.
+- LLM and Pinata keys stay on the server. The AI proxy and upload endpoints require login, are rate limited (`AI_RATE_LIMIT`, `UPLOAD_RATE_LIMIT`), and check prompt length, file size and file type. Provider errors are not leaked to the client.
+- Resume URLs must start with `https://gateway.pinata.cloud/ipfs/` (SSRF protection).
+- Answers are capped at 4000 characters.
+- Scoring fails safe: the evaluator raises on out-of-range scores, and a failed evaluation stores "Evaluation unavailable." with a null score rather than a made-up one.
+
+If a key was ever present in a built or deployed frontend bundle, treat it as exposed and rotate it.
+
+## Testing
 
 ```bash
-# Database Configuration
-DATABASE_NAME=interxai_db
-DATABASE_USER=interxai_user
-DATABASE_PASSWORD=your_secure_password
-DATABASE_HOST=localhost
-DATABASE_PORT=5432
-
-# Redis Configuration
-REDIS_HOST=localhost
-REDIS_PORT=6379
-REDIS_PASSWORD=your_redis_password
-
-# Django Configuration
-SECRET_KEY=your_django_secret_key
-DEBUG=False
-ALLOWED_HOSTS=localhost,127.0.0.1,yourdomain.com
-
-# AI Service Configuration
-LANGCHAIN_API_KEY=your_langchain_api_key
-LLAMA_MODEL_PATH=path_to_llama_model
-OPENAI_API_KEY=your_openai_api_key  # If using OpenAI models
-
-# Security Configuration
-JWT_SECRET_KEY=your_jwt_secret_key
-CORS_ALLOWED_ORIGINS=http://localhost:3000,https://yourdomain.com
-
-# Monitoring Configuration
-VIOLATION_THRESHOLD=10
-SESSION_TIMEOUT=3600  # seconds
-MAX_INTERVIEW_DURATION=7200  # seconds
-
-# Email Configuration (for notifications)
-EMAIL_HOST=smtp.gmail.com
-EMAIL_PORT=587
-EMAIL_HOST_USER=your_email@gmail.com
-EMAIL_HOST_PASSWORD=your_email_password
+python manage.py test
 ```
 
-### LLaMA Model Configuration
+26 tests in `users/tests.py` and `interview/tests.py` (the last run passed with `DEBUG=True`; without `DEBUG` set you need a `SECRET_KEY`). They use a fake LLM and no network. They cover registration/verification/login, organization and interview CRUD and permissions, authorization rules (answer key hidden, no self-approval, session ownership, resume URL allow-list), a full interview flow, evaluator failure and out-of-range scores, answer length limits, the AI proxy (auth, validation, rate limiting, upload checks, hidden errors), settings hardening and provider selection. There are no frontend tests.
 
-```python
-# settings/ai_config.py
-LANGCHAIN_CONFIG = {
-    'model_name': 'meta-llama/Llama-2-7b-chat-hf',
-    'temperature': 0.7,
-    'max_tokens': 512,
-    'top_p': 0.9,
-}
+## Verification status
 
-EVALUATION_PROMPTS = {
-    'technical_assessment': """
-    Evaluate the technical accuracy and depth of the following response...
-    """,
-    'communication_skills': """
-    Assess the communication clarity and structure of this response...
-    """,
-}
-```
+Run: the 26 automated tests, and a small live check of the answer evaluator (8 calls on OpenRouter free models): a correct TCP-vs-UDP answer scored 9.0, wrong or nonsense answers and prompt-injection attempts scored 1.0-1.5. That is a sanity check, not a benchmark.
 
-## User Workflows
+Not verified live: the follow-up decider, the final evaluator, resume extraction, the proctoring (camera/face-api.js/TensorFlow.js) behavior, and a real Pinata upload.
 
-### Company/Recruiter Workflow
+## Known limitations
 
-<img width="858" height="152" alt="image" src="https://github.com/user-attachments/assets/202014c6-e126-4c05-87f2-4cd5db1428a9" />
-
-**Detailed Steps:**
-
-1. **Authentication & Access**
-   - Company representative logs into the platform
-   - Completes two-factor authentication for security
-   - Accesses the main dashboard with interview management tools
-
-2. **Interview Creation**
-   - Creates new interview session with AI-powered question generation
-   - Sets interview parameters:
-     - Time limits (default: 60-120 minutes)
-     - Question categories (technical, behavioral, situational)
-     - Evaluation criteria weights
-     - Violation thresholds
-
-3. **Question Configuration**
-   - Selects from pre-built question banks or creates custom questions
-   - Configures AI follow-up question settings
-   - Sets difficulty progression rules
-   - Defines evaluation rubrics
-
-4. **Candidate Management**
-   - Sends interview invitations to candidates
-   - Tracks invitation status and responses
-   - Manages interview scheduling and reminders
-
-5. **Results Analysis**
-   - Reviews AI-generated candidate rankings
-   - Analyzes detailed performance metrics
-   - Examines violation reports and monitoring data
-   - Exports comprehensive interview reports
-
-### Candidate/User Workflow
-
-<img width="881" height="224" alt="image" src="https://github.com/user-attachments/assets/8ea52ce5-adc5-4f72-980e-b8cddacd03c4" />
-
-**Detailed Steps:**
-
-1. **User Authentication**
-   - Candidate receives interview invitation via email
-   - Creates account or logs in using secure credentials
-   - Completes mandatory two-factor authentication
-   - Grants necessary permissions (camera, microphone)
-
-2. **Pre-Interview Setup**
-   - System performs technical compatibility check
-   - Camera and microphone functionality verification
-   - Review of interview guidelines and expectations
-   - Practice session for familiarization
-
-3. **Interview Selection**
-   - **Real Interview**: Formal assessment with full monitoring
-   - **Mock Interview**: Practice session for specific job roles
-   - Review interview duration and requirements
-
-4. **Interview Experience**
-   - **Real-time Monitoring**: OpenCV tracks behavior and violations
-   - **Speech Recognition**: Converts voice responses to text
-   - **AI Interaction**: Dynamic follow-up questions based on responses
-   - **Progress Tracking**: Visual indicators of interview completion
-
-5. **Monitoring Features**
-   - **Behavioral Tracking**: Detects multiple faces, tab switching
-   - **Confidence Analysis**: Real-time assessment of response quality
-   - **Violation Management**: Automatic flagging with 10-violation threshold
-   - **Technical Monitoring**: Prevents screen sharing and external assistance
-
-6. **Post-Interview**
-   - Immediate preliminary feedback (mock interviews)
-   - Detailed performance analysis
-   - Skill assessment reports
-   - Improvement recommendations
-
-### System Administrator Workflow
-
-```mermaid
-graph TD
-    A[Admin Login] --> B[System Dashboard]
-    B --> C[User Management]
-    B --> D[Interview Monitoring]
-    B --> E[System Configuration]
-    B --> F[Analytics & Reports]
-    
-    C --> G[Manage Companies]
-    C --> H[Manage Candidates]
-    D --> I[Active Interviews]
-    D --> J[Violation Reports]
-    E --> K[AI Model Configuration]
-    E --> L[Security Settings]
-```
-
-## API Documentation
-
-### Authentication Architecture
-
-InterviewIQ implements a **token-based authentication system** using Django REST Framework (DRF) across all microservices. This ensures secure, scalable, and stateless authentication suitable for distributed systems.
-
-#### Token Authentication Flow
-1. **User Authentication**: Clients authenticate with credentials
-2. **Token Generation**: System generates secure JWT tokens
-3. **Token Distribution**: Tokens are distributed across microservices
-4. **Request Authorization**: All API requests include Bearer tokens
-5. **Token Validation**: Each microservice validates tokens independently
-
-#### Authentication Configuration
-
-```python
-# settings/authentication.py
-REST_FRAMEWORK = {
-    'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework.authentication.TokenAuthentication',
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
-    ],
-    'DEFAULT_PERMISSION_CLASSES': [
-        'rest_framework.permissions.IsAuthenticated',
-    ],
-}
-
-# JWT Configuration
-from datetime import timedelta
-SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(hours=1),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
-    'ROTATE_REFRESH_TOKENS': True,
-    'BLACKLIST_AFTER_ROTATION': True,
-}
-```
-
-#### Microservice Authentication
-
-```python
-# Microservice token validation
-class TokenAuthenticationMiddleware:
-    def __init__(self, get_response):
-        self.get_response = get_response
-
-    def __call__(self, request):
-        token = request.META.get('HTTP_AUTHORIZATION')
-        if token and token.startswith('Bearer '):
-            # Validate token across microservices
-            user = self.validate_token(token[7:])
-            request.user = user
-        
-        response = self.get_response(request)
-        return response
-```
-
-## Monitoring and Analytics
-
-### Real-time Monitoring Features
-
-1. **Computer Vision Monitoring**
-   - Face detection and counting
-   - Eye tracking and attention analysis
-   - Posture and movement monitoring
-   - Environmental distraction detection
-
-2. **Behavioral Analytics**
-   - Tab switching detection
-   - Window focus monitoring
-   - Copy-paste attempt detection
-   - Unusual mouse/keyboard patterns
-
-3. **Performance Metrics**
-   - Response time analysis
-   - Speech pattern recognition
-   - Confidence level assessment
-   - Stress indicator monitoring
-
-### Violation Management
-
-| Violation Type | Description | Severity | Action |
-|----------------|-------------|----------|---------|
-| Multiple Faces | More than one person detected | High | Immediate warning |
-| Tab Switch | Browser tab change detected | Medium | Count towards threshold |
-| Window Minimize | Interview window minimized | Medium | Count towards threshold |
-| Page Refresh | Page reload attempted | Low | Log and continue |
-| Copy/Paste | Clipboard activity detected | High | Immediate warning |
-| External Device | USB device connection | High | Session termination |
-
-### Analytics Dashboard
-
-The system provides comprehensive analytics including:
-
-- **Interview Success Rates**: Completion vs. abandonment statistics
-- **Violation Trends**: Pattern analysis of cheating attempts
-- **AI Performance Metrics**: Accuracy of question generation and evaluation
-- **Candidate Performance Distribution**: Statistical analysis of scores
-- **System Performance**: Response times, uptime, and resource utilization
-
-## Security Features
-
-### Multi-layered Security Architecture
-
-1. **Authentication Security**
-   - JWT token-based authentication
-   - Multi-factor authentication (MFA) required
-   - Session timeout and automatic logout
-   - Password complexity requirements
-
-2. **Data Protection**
-   - End-to-end encryption for sensitive data
-   - GDPR and CCPA compliance
-   - Secure data storage with encryption at rest
-   - Regular security audits and penetration testing
-
-3. **Interview Integrity**
-   - Real-time monitoring with OpenCV
-   - Violation threshold system (10 violations = flagged)
-   - Blockchain-based result verification (planned)
-   - Tamper-proof logging system
-
-4. **Privacy Protection**
-   - Minimal data collection principles
-   - Automatic data retention policies
-   - User consent management
-   - Right to deletion implementation
-
-### Security Configuration
-
-```python
-# settings/security.py
-SECURITY_SETTINGS = {
-    'MFA_REQUIRED': True,
-    'SESSION_TIMEOUT': 3600,  # 1 hour
-    'MAX_LOGIN_ATTEMPTS': 5,
-    'PASSWORD_MIN_LENGTH': 8,
-    'VIOLATION_THRESHOLD': 10,
-    'ENCRYPTION_ALGORITHM': 'AES-256-GCM',
-    'JWT_EXPIRATION': 3600,  # 1 hour
-    'REFRESH_TOKEN_EXPIRATION': 86400,  # 24 hours
-}
-```
-
-### Logging and Debugging
-
-```python
-# settings/logging.py
-LOGGING = {
-    'version': 1,
-    'disable_existing_loggers': False,
-    'handlers': {
-        'file': {
-            'level': 'INFO',
-            'class': 'logging.FileHandler',
-            'filename': 'interxai.log',
-        },
-        'console': {
-            'level': 'DEBUG',
-            'class': 'logging.StreamHandler',
-        },
-    },
-    'root': {
-        'handlers': ['file', 'console'],
-        'level': 'INFO',
-    },
-}
-```
-
-## Contributing
-
-We welcome contributions to InterviewIQ! Please follow these guidelines:
-
-### Development Setup
-
-1. **Fork and Clone**
-   ```bash
-   git clone https://github.com/NCJ-Hackademia/25-Mountain-Dew
-   cd 25-Mountain-Dew
-   ```
-
-2. **Install Development Dependencies**
-   ```bash
-   # Backend
-   cd core
-   pip install -r requirements-dev.txt
-   
-   # Frontend
-   npm install --include=dev
-   ```
-
-### Code Standards
-
-- **Python**: Follow PEP 8 guidelines
-- **JavaScript**: Use ESLint with Airbnb configuration
-- **Commits**: Use conventional commit format
-- **Documentation**: Update README.md for any new features
-
-### Pull Request Process
-
-1. Update documentation for any new features
-2. Add tests for new functionality
-3. Ensure all tests pass
-4. Update version numbers following semantic versioning
-5. Submit pull request with detailed description
-
-## Future Enhancements
-
-### Planned Features (Roadmap)
-
-#### Version 2.0 (Q2 2025)
-- **Multi-Language Support**: Interview support in 15+ languages
-- **Advanced Analytics**: Predictive candidate success modeling
-- **Integration APIs**: Seamless ATS and HRMS integration
-- **Mobile App**: Native iOS and Android applications
-
-#### Version 2.5 (Q4 2025)
-- **Emotion Detection**: Real-time sentiment and stress analysis
-- **Voice Biometrics**: Advanced candidate verification
-- **Blockchain Verification**: Immutable interview records
-- **AR/VR Integration**: Virtual interview environments
-
-#### Version 3.0 (Q2 2026)
-- **Microservices Architecture**: Full containerized deployment
-- **Edge AI Processing**: On-device AI for privacy enhancement
-- **Advanced Proctoring**: Eye-tracking and attention monitoring
-- **Collaborative Interviews**: Multi-interviewer support
-
-### Research and Development
-
-- **Bias Reduction**: AI fairness and bias mitigation research
-- **Accessibility**: Enhanced support for candidates with disabilities
-- **Privacy Enhancement**: Zero-knowledge proof implementations
-- **Performance Optimization**: Edge computing and CDN integration
+- DSA scores are computed client-side and sent by the client, so a candidate can forge the score for their own session.
+- Free LLM models are rate limited and sometimes return errors (429); the fallback model list mitigates this.
+- Registration needs working SMTP credentials; otherwise codes only appear in the server console.
+- Proctoring runs in the browser and is not tamper-proof.
+- SQLite is the configured database; no production deployment setup is included.
+- `HOW_TO_RUN.md` is partly generic (it mentions PostgreSQL, Redis and `cd src` before `npm install`); the commands above reflect the repository layout.
 
 ## License
 
-InterviewIQ is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
-
-```text
-MIT License
-
-Copyright (c) 2025 InterviewIQ Team
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-## Support
-
-### Documentation and Resources
-
-- **Official Documentation**: [https://docs.interxai.com](https://docs.interxai.com)
-- **API Reference**: [https://api-docs.interxai.com](https://api-docs.interxai.com)
-- **Video Tutorials**: [https://tutorials.interxai.com](https://tutorials.interxai.com)
-- **Community Forum**: [https://community.interxai.com](https://community.interxai.com)
-
-### Getting Help
-
-#### For Technical Issues
-- **GitHub Issues**: Report bugs and feature requests
-- **Stack Overflow**: Tag questions with `interxai`
-- **Discord Community**: Join our developer community
-- **Email Support**: technical-support@interxai.com
-
-#### For Business Inquiries
-- **Sales Team**: sales@interxai.com
-- **Partnership Opportunities**: partnerships@interxai.com
-- **Enterprise Support**: enterprise@interxai.com
-
-### Contact Information
-
-**InterviewIQ Development Team**
-- **Website**: [https://interxai.com](https://interxai.com)
-- **Email**: info@interxai.com
-- **Phone**: +1-555-INTERXAI (+1-555-468-3792)
-- **Address**: 123 Innovation Drive, Tech Valley, CA 94000
-
----
-
-**Built with ❤️ by the InterviewIQ Team**
-
-*Revolutionizing recruitment through AI-powered intelligent interviews*
-
----
-
-*Last Updated: January 2025*
-*Version: 1.0.0*
+No license file is present in the repository; all rights are reserved by default until one is added.
